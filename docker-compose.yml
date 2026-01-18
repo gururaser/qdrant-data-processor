@@ -1,0 +1,72 @@
+services:
+  # Qdrant Vector Database
+  qdrant:
+    image: qdrant/qdrant:v1.16.3
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    environment:
+      - QDRANT__SERVICE__GRPC_PORT=6334
+    restart: unless-stopped
+
+  # Hugging Face Text Embeddings Inference (CUDA)
+  # Used for dense embeddings (google/embeddinggemma-300m)
+  tei:
+    image: ghcr.io/huggingface/text-embeddings-inference:cuda-1.8.3
+    ports:
+      - "8080:80"
+    volumes:
+      - tei_cache:/data
+    environment:
+      - MODEL_ID=${DENSE_MODEL}
+      - CUDA_VISIBLE_DEVICES=0
+      - HF_TOKEN=${HF_TOKEN}
+    command: ["--model-id", "google/embeddinggemma-300m", "--port", "80", "--max-client-batch-size", "512", "--max-batch-tokens", "40960"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  # Go Data Processor Application
+  # Uses TEI for dense embeddings + Qdrant Cloud Inference for BM25
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      - qdrant
+      - tei
+    volumes:
+      - ./dataset:/dataset:ro
+    environment:
+      # TEI Configuration (dense embeddings)
+      - TEI_ENDPOINT=${TEI_ENDPOINT}
+      - BATCH_SIZE=${BATCH_SIZE}
+      
+      # Qdrant Configuration
+      - QDRANT_HOST=${QDRANT_HOST}
+      - QDRANT_PORT=${QDRANT_PORT}
+      - QDRANT_USE_TLS=${QDRANT_USE_TLS}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      - COLLECTION_NAME=${COLLECTION_NAME}
+      
+      # Models
+      - DENSE_MODEL=${DENSE_MODEL}
+      - SPARSE_MODEL=${SPARSE_MODEL}
+      
+      # Worker Configuration
+      - WORKER_COUNT=${WORKER_COUNT}
+      
+      # Data Configuration
+      - DATASET_PATH=${DATASET_PATH}
+    restart: on-failure:5
+
+volumes:
+  qdrant_storage:
+  tei_cache:
